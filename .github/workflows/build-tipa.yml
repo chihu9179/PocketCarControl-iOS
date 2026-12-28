@@ -9,12 +9,18 @@ permissions:
   contents: write
 
 env:
-  # 口袋车控 iOS 移植版 v2.0.0 源码包（首次运行时自动导入仓库并提交回来）
+  # 口袋车控 iOS 移植版 v2.0.0 源码包（首次成功运行时自动导入仓库并提交回来）
   SOURCE_ZIP_URL: "https://aka.doubaocdn.com/s/UDQuCFZEIW"
 
 jobs:
   build:
-    runs-on: macos-latest
+    name: build (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # 并行排队三个 macOS 镜像，哪个先分到机器哪个先出包（macOS 免费队列经常要等）
+        runner: [macos-15, macos-14, macos-13]
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -32,8 +38,16 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -A
-            git commit -m "chore: 导入口袋车控 iOS 移植版 v2.0.0 源码（4 内置 + 55 在线品牌适配包）" || echo "nothing to commit"
-            git push
+            if git diff --cached --quiet; then
+              echo "nothing new to commit"
+            else
+              git commit -m "chore: 导入口袋车控 iOS 移植版 v2.0.0 源码（4 内置 + 55 在线品牌适配包）"
+              for i in 1 2 3 4 5; do
+                git pull --rebase -X theirs origin main && git push && break || { echo "push retry $i"; git rebase --abort 2>/dev/null || true; sleep 5; }
+              done
+            fi
+            # 同步到仓库最新提交，后续构建基于最新源码
+            git fetch origin main && git reset --hard origin/main
           else
             echo "sources already present, skip seeding"
           fi
@@ -55,7 +69,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PocketCarControl-iOS-tipa
+          name: PocketCarControl-iOS-tipa-${{ matrix.runner }}
           path: |
             build/PocketCarControl.tipa
             build/PocketCarControl.ipa
@@ -66,10 +80,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v2.0.0-build.${{ github.run_number }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists, skip"
+            exit 0
+          fi
           cp build/PocketCarControl.ipa "build/PocketCarControl-ios16-v2.0.0.ipa"
           cp build/PocketCarControl.tipa "build/PocketCarControl-ios16-v2.0.0.tipa"
           gh release create "$TAG" \
             "build/PocketCarControl-ios16-v2.0.0.ipa" \
             "build/PocketCarControl-ios16-v2.0.0.tipa" \
             --title "口袋车控 iOS 16 移植版 v2.0.0 (build ${{ github.run_number }})" \
-            --notes "TrollStore / 巨魔安装包（iOS 16+，arm64）。包名 com.yg.pocketcarcontrol，版本 2.0.0 (2)，品牌库 59 个品牌（4 内置 + 55 在线适配包）。由 GitHub Actions 自动构建，源码见仓库。"
+            --notes "TrollStore / 巨魔安装包（iOS 16+，arm64）。包名 com.yg.pocketcarcontrol，版本 2.0.0 (2)，品牌库 59 个品牌（4 内置 + 55 在线适配包）。由 GitHub Actions 自动构建，源码见仓库。" || echo "release create raced or failed; please check the Release page"
